@@ -238,19 +238,18 @@ tr.total td{font-weight:800;border-bottom:none}
     r.style.display = 'block';
     var h = document.createElement('h2'); h.textContent = 'Su cotización'; r.appendChild(h);
     var big = document.createElement('p'); big.className = 'precio'; big.textContent = dinero(p.total); r.appendChild(big);
-    var sub = document.createElement('p'); sub.className = 'ayuda'; sub.textContent = 'Total con IVA · ' + Math.round(km) + ' km en total · ' + (horasManejo < 1 ? 'menos de 1 h' : 'unas ' + Math.round(horasManejo) + ' h') + ' de manejo'; r.appendChild(sub);
+    var sub = document.createElement('p'); sub.className = 'ayuda'; sub.textContent = 'Total con IVA · ' + (horasManejo < 1 ? 'menos de 1 h' : 'unas ' + Math.round(horasManejo) + ' h') + ' de manejo'; r.appendChild(sub);
 
     var lug = document.createElement('p'); lug.className = 'ayuda';
     lug.textContent = 'Lugares encontrados (revise que sean los correctos): ' + nombres.join(' → ');
     r.appendChild(lug);
     var tb = document.createElement('table');
+    // Al cliente solo se le muestran km y totales (pedido de Dimitri, 22-dic-2026); el desglose interno queda en TARIFA.
     var filas = [
-      ['Cargo base del servicio', dinero(TARIFA.cargoBase)],
-      ['Recorrido: ' + Math.round(km) + ' km × ' + dinero(TARIFA.porKm) + ' (desde la base y de regreso)', dinero(p.kmCosto)],
-      ['Espera: ' + horasEspera + ' h (' + TARIFA.esperaIncluida + ' h incluidas)', dinero(p.extra)]
+      ['Km totales (ida y regreso)', Math.round(km) + ' km'],
+      ['Subtotal', dinero(p.valor)],
+      ['IVA ' + Math.round(TARIFA.iva * 100) + '%', dinero(p.iva)]
     ];
-    if (p.aplicaMinimo) { filas.push(['Se aplica el precio mínimo del servicio', dinero(TARIFA.minimo)]); }
-    filas.push(['Valor', dinero(p.valor)], ['IVA ' + Math.round(TARIFA.iva * 100) + '%', dinero(p.iva)]);
     filas.forEach(function (f) { var tr = document.createElement('tr'); celda(tr, f[0]); celda(tr, f[1], 'v'); tb.appendChild(tr); });
     var trT = document.createElement('tr'); trT.className = 'total'; celda(trT, 'Total'); celda(trT, dinero(p.total), 'v'); tb.appendChild(trT);
     r.appendChild(tb);
