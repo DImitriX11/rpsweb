@@ -1,0 +1,321 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>Calculadora de custodia de carga</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="">
+<style>
+:root{--fondo:#f5f6f4;--tarjeta:#fff;--texto:#1b2420;--suave:#5b6862;--linea:#d9dfdb;--marca:#0b7a5e;--marca-texto:#fff;--aviso:#fff3cd;--error:#b42318}
+@media (prefers-color-scheme:dark){:root{--fondo:#121715;--tarjeta:#1b2320;--texto:#eef2ef;--suave:#9aa8a1;--linea:#33403a;--marca:#2fb68f;--marca-texto:#07130f;--aviso:#3d3410;--error:#ff8a7a}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--fondo);color:var(--texto);font:16px/1.45 system-ui,Segoe UI,Arial,sans-serif}
+main{max-width:760px;margin:0 auto;padding:16px}
+h1{font-size:1.5rem;margin:8px 0 4px}
+p.sub{color:var(--suave);margin:0 0 16px}
+section{background:var(--tarjeta);border:1px solid var(--linea);border-radius:12px;padding:14px;margin:12px 0}
+h2{font-size:1.05rem;margin:0 0 8px}
+label{display:block;font-weight:600;margin:10px 0 4px}
+input{width:100%;padding:10px;border:1px solid var(--linea);border-radius:8px;background:var(--fondo);color:var(--texto);font:inherit}
+input:focus,button:focus-visible,a:focus-visible{outline:3px solid var(--marca);outline-offset:1px}
+.fila{display:flex;gap:8px;align-items:center;margin:6px 0}
+.fila input{flex:1}
+button,.boton{font:inherit;border:1px solid var(--linea);background:var(--tarjeta);color:var(--texto);border-radius:8px;padding:10px 12px;cursor:pointer;min-height:44px;text-decoration:none;display:inline-block;text-align:center}
+.fuerte{background:var(--marca);color:var(--marca-texto);border-color:var(--marca);font-weight:700;width:100%;margin-top:12px}
+button.activo{background:var(--aviso)}
+button:disabled{opacity:.6;cursor:wait}
+.rol{min-width:78px;font-weight:700}
+#mapa{height:340px;border-radius:10px;border:1px solid var(--linea);margin-top:8px}
+.ayuda{color:var(--suave);font-size:.9rem;margin:4px 0 0}
+@media (max-width:520px){.fila{flex-wrap:wrap}.rol{min-width:100%}}
+#resultado{display:none}
+.precio{font-size:2rem;font-weight:800;margin:4px 0}
+.error{color:var(--error);font-weight:600}
+table{width:100%;border-collapse:collapse;margin:8px 0}
+td{padding:6px 4px;border-bottom:1px solid var(--linea)}
+td.v{text-align:right;white-space:nowrap}
+tr.total td{font-weight:800;border-bottom:none}
+.incluye{margin:8px 0 0;padding-left:18px}
+</style>
+</head>
+<body>
+<main>
+<h1>Calculadora de custodia de carga</h1>
+<p class="sub">Escolta con <b>2 custodios armados</b>, camioneta con <b>GPS en vivo</b> y fotos del sello en cada punto. Escriba los lugares o márquelos en el mapa y vea el precio al instante.</p>
+
+<form id="form" novalidate>
+<section>
+<h2>1. Ruta</h2>
+<p class="ayuda">En cada lugar puede <b>escribir</b> la dirección con la ciudad (ej: <i>Puerto Marítimo, Guayaquil</i>), <b>pegar un enlace largo de Google Maps</b> o pulsar <b>«Marcar en el mapa»</b> y tocar el punto.</p>
+<div id="puntos"></div>
+<button type="button" id="mas">+ Agregar una parada</button>
+<div id="mapa" role="application" aria-label="Mapa para marcar los lugares"></div>
+<p class="ayuda" id="ayudaMapa">Pulse «Marcar en el mapa» junto a un lugar y luego toque el mapa.</p>
+</section>
+
+<section>
+<h2>2. Espera</h2>
+<label for="espera">Horas de espera previstas en total (carga, puerto, aduana)</label>
+<input id="espera" type="number" min="0" max="48" step="1" value="2" inputmode="numeric">
+<p class="ayuda">Las primeras <span id="tEsperaIncl"></span> horas de espera están incluidas.</p>
+<button class="fuerte" id="calcular" type="submit">Calcular precio</button>
+<p class="error" id="error" role="alert"></p>
+</section>
+</form>
+
+<section id="resultado" aria-live="polite"></section>
+<p class="ayuda" style="text-align:center">Mapas y rutas: © colaboradores de OpenStreetMap · rutas por OSRM.</p>
+</main>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
+<script>
+(function () {
+  'use strict';
+
+  /* ===== TARIFA PÚBLICA (aprobada por Dimitri el 22-dic-2026). Cambiar SOLO aquí. ===== */
+  var TARIFA = {
+    cargoBase: 40,          // USD por servicio
+    porKm: 0.60,            // USD por km recorrido (base -> ruta -> base)
+    esperaIncluida: 2,      // horas
+    horaEsperaExtra: 15,    // USD por hora extra de espera
+    minimo: 100,            // USD, precio mínimo del servicio
+    iva: 0.15               // IVA Ecuador
+  };
+  /* Base de salida de las camionetas (centro de Santo Domingo; ajustar a la dirección real de RPS). */
+  var BASE = { nombre: 'Base RPS, Santo Domingo', lat: -0.2530, lon: -79.1750 };
+  /* Número de WhatsApp de ventas en formato internacional sin "+" (ej: 593991234567). Vacío = no se muestra el botón. */
+  var WHATSAPP = '';
+  /* Viajes más largos que esto se cotizan con un asesor (posible viaje de varios días). */
+  var KM_MAXIMO_AUTOMATICO = 1200;
+  var MAX_PARADAS = 5;
+  var MAX_TEXTO = 200;
+
+  document.getElementById('tEsperaIncl').textContent = TARIFA.esperaIncluida;
+
+  var mapa = L.map('mapa').setView([-1.3, -79.6], 7);
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 18, attribution: '&copy; OpenStreetMap' }).addTo(mapa);
+  L.circleMarker([BASE.lat, BASE.lon], { radius: 7 }).addTo(mapa).bindTooltip(BASE.nombre);
+  var linea = null;
+  var contenedor = document.getElementById('puntos');
+  var puntos = [];
+  var activo = null;
+  var ocupado = false;
+
+  function nuevoPunto(rol, ejemplo, quitable) {
+    var fila = document.createElement('div'); fila.className = 'fila';
+    var et = document.createElement('span'); et.className = 'rol'; et.textContent = rol;
+    var inp = document.createElement('input');
+    inp.placeholder = ejemplo; inp.maxLength = MAX_TEXTO; inp.setAttribute('aria-label', rol);
+    var marcar = document.createElement('button'); marcar.type = 'button'; marcar.textContent = 'Marcar en el mapa';
+    var p = { fila: fila, input: inp, marcar: marcar, marker: null, etiqueta: et, quitable: quitable };
+    marcar.addEventListener('click', function () { activar(p); });
+    inp.addEventListener('input', function () { if (p.marker) { mapa.removeLayer(p.marker); p.marker = null; } });
+    fila.appendChild(et); fila.appendChild(inp); fila.appendChild(marcar);
+    if (quitable) {
+      var q = document.createElement('button'); q.type = 'button'; q.textContent = 'Quitar';
+      q.addEventListener('click', function () {
+        if (p.marker) { mapa.removeLayer(p.marker); }
+        puntos.splice(puntos.indexOf(p), 1); contenedor.removeChild(fila); renumerar();
+      });
+      fila.appendChild(q);
+    }
+    return p;
+  }
+
+  function renumerar() {
+    var n = 0;
+    puntos.forEach(function (p) { if (p.quitable) { n += 1; p.etiqueta.textContent = 'Parada ' + n; p.input.setAttribute('aria-label', 'Parada ' + n); } });
+  }
+
+  var origen = nuevoPunto('Origen', 'Ej: Bodega, Santo Domingo', false);
+  var destino = nuevoPunto('Destino', 'Ej: Puerto Marítimo, Guayaquil', false);
+  puntos.push(origen, destino);
+  contenedor.appendChild(origen.fila); contenedor.appendChild(destino.fila);
+
+  document.getElementById('mas').addEventListener('click', function () {
+    if (puntos.length >= MAX_PARADAS + 2) { mostrarError('Máximo ' + MAX_PARADAS + ' paradas. Para más, escríbanos.'); return; }
+    var p = nuevoPunto('Parada', 'Ej: Quevedo, Los Ríos', true);
+    puntos.splice(puntos.length - 1, 0, p);
+    contenedor.insertBefore(p.fila, destino.fila);
+    renumerar(); p.input.focus();
+  });
+
+  function activar(p) {
+    activo = p;
+    puntos.forEach(function (x) { x.marcar.classList.toggle('activo', x === p); });
+    document.getElementById('ayudaMapa').textContent = 'Toque el mapa para poner «' + p.etiqueta.textContent + '».';
+  }
+
+  mapa.on('click', function (e) {
+    var ayuda = document.getElementById('ayudaMapa');
+    if (!activo) { ayuda.textContent = 'Primero pulse «Marcar en el mapa» junto al lugar que quiere poner.'; return; }
+    activo.input.value = e.latlng.lat.toFixed(6) + ', ' + e.latlng.lng.toFixed(6);
+    if (activo.marker) { mapa.removeLayer(activo.marker); }
+    activo.marker = L.marker(e.latlng).addTo(mapa).bindTooltip(activo.etiqueta.textContent);
+    activo.marcar.classList.remove('activo');
+    ayuda.textContent = activo.etiqueta.textContent + ' marcado.';
+    activo = null;
+  });
+
+  /* ---- Lectura segura de lo que escribe el cliente ---- */
+  function coordValida(lat, lon) { return isFinite(lat) && isFinite(lon) && lat >= -5.1 && lat <= 1.7 && lon >= -92.1 && lon <= -75.1; } // Ecuador (incluye Galápagos)
+  function leerCoordenadas(texto) {
+    var t = texto.trim();
+    var pats = [
+      /^(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)$/,        // "lat, lon"
+      /@(-?\d{1,2}\.\d+),(-?\d{1,3}\.\d+)/,                          // enlace de Google Maps con @lat,lon
+      /!3d(-?\d{1,2}\.\d+)!4d(-?\d{1,3}\.\d+)/,                      // enlace de lugar de Google Maps
+      /[?&](?:q|query|ll|destination)=(-?\d{1,2}\.\d+)(?:,|%2C)(-?\d{1,3}\.\d+)/i
+    ];
+    for (var i = 0; i < pats.length; i++) {
+      var m = t.match(pats[i]);
+      if (m) { var lat = parseFloat(m[1]), lon = parseFloat(m[2]); if (coordValida(lat, lon)) { return { lat: lat, lon: lon }; } return null; }
+    }
+    return undefined; // no son coordenadas: hay que buscar la dirección
+  }
+
+  var ultimaBusqueda = 0;
+  function esperar(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function buscarDireccion(texto) {
+    // Nominatim pide máximo 1 consulta por segundo.
+    var falta = 1100 - (Date.now() - ultimaBusqueda);
+    return esperar(falta > 0 ? falta : 0).then(function () {
+      ultimaBusqueda = Date.now();
+      var url = 'https://nominatim.openstreetmap.org/search?format=json&limit=5&countrycodes=ec&accept-language=es&q=' + encodeURIComponent(texto);
+      return fetch(url, { headers: { 'Accept': 'application/json' } });
+    }).then(function (r) { if (!r.ok) { throw new Error('busqueda'); } return r.json(); })
+      .then(function (d) {
+        if (!Array.isArray(d) || !d.length) { return null; }
+        // Entre los 5 primeros, el más importante (una ciudad gana a una calle con el mismo nombre).
+        var mejor = d.reduce(function (a, b) { return (parseFloat(b.importance) || 0) > (parseFloat(a.importance) || 0) ? b : a; });
+        var lat = parseFloat(mejor.lat), lon = parseFloat(mejor.lon);
+        var nombre = String(mejor.display_name || '').split(',').slice(0, 3).join(',').slice(0, 120);
+        return coordValida(lat, lon) ? { lat: lat, lon: lon, nombre: nombre } : null;
+      });
+  }
+
+  function propio(t) { var e = new Error(t); e.propio = true; return e; }
+  function ubicar(p) {
+    var texto = p.input.value.trim().slice(0, MAX_TEXTO);
+    var c = leerCoordenadas(texto);
+    if (c === null) { return Promise.reject(propio('No reconocimos «' + p.etiqueta.textContent + '» como un lugar de Ecuador.')); }
+    if (c) { c.nombre = 'Punto marcado (' + c.lat.toFixed(4) + ', ' + c.lon.toFixed(4) + ')'; return Promise.resolve(c); }
+    if (/maps\.app\.goo\.gl|goo\.gl\/maps/i.test(texto)) { return Promise.reject(propio('Los enlaces cortos de Google Maps no se pueden leer. Use «Marcar en el mapa» o escriba la dirección.')); }
+    return buscarDireccion(texto).then(function (r) {
+      if (!r) { throw propio('No encontramos «' + texto + '». Agregue la ciudad (ej: «..., Guayaquil») o márquelo en el mapa.'); }
+      return r;
+    });
+  }
+
+  function calcularRuta(lista) {
+    var coords = lista.map(function (c) { return c.lon.toFixed(6) + ',' + c.lat.toFixed(6); }).join(';');
+    var url = 'https://router.project-osrm.org/route/v1/driving/' + coords + '?overview=full&geometries=geojson';
+    return fetch(url).then(function (r) { if (!r.ok) { throw new Error('ruta'); } return r.json(); })
+      .then(function (d) {
+        if (!d || d.code !== 'Ok' || !d.routes || !d.routes.length) { throw new Error('ruta'); }
+        return { km: d.routes[0].distance / 1000, horas: d.routes[0].duration / 3600, geo: d.routes[0].geometry };
+      });
+  }
+
+  function dinero(n) { return '$' + n.toFixed(2); }
+  function precio(km, horasEspera) {
+    var kmCosto = km * TARIFA.porKm;
+    var extra = Math.max(0, horasEspera - TARIFA.esperaIncluida) * TARIFA.horaEsperaExtra;
+    var sub = TARIFA.cargoBase + kmCosto + extra;
+    var aplicaMinimo = sub < TARIFA.minimo;
+    var valor = Math.round((aplicaMinimo ? TARIFA.minimo : sub) * 100) / 100;
+    var iva = Math.round(valor * TARIFA.iva * 100) / 100;
+    return { kmCosto: kmCosto, extra: extra, aplicaMinimo: aplicaMinimo, valor: valor, iva: iva, total: Math.round((valor + iva) * 100) / 100 };
+  }
+
+  function mostrarError(t) { document.getElementById('error').textContent = t; }
+  function celda(tr, texto, cls) { var td = document.createElement('td'); td.textContent = texto; if (cls) { td.className = cls; } tr.appendChild(td); }
+
+  function mostrarResultado(km, horasManejo, horasEspera, p, nombres) {
+    var r = document.getElementById('resultado');
+    r.textContent = '';
+    r.style.display = 'block';
+    var h = document.createElement('h2'); h.textContent = 'Su cotización'; r.appendChild(h);
+    var big = document.createElement('p'); big.className = 'precio'; big.textContent = dinero(p.total); r.appendChild(big);
+    var sub = document.createElement('p'); sub.className = 'ayuda'; sub.textContent = 'Total con IVA · ' + Math.round(km) + ' km en total · ' + (horasManejo < 1 ? 'menos de 1 h' : 'unas ' + Math.round(horasManejo) + ' h') + ' de manejo'; r.appendChild(sub);
+
+    var lug = document.createElement('p'); lug.className = 'ayuda';
+    lug.textContent = 'Lugares encontrados (revise que sean los correctos): ' + nombres.join(' → ');
+    r.appendChild(lug);
+    var tb = document.createElement('table');
+    var filas = [
+      ['Cargo base del servicio', dinero(TARIFA.cargoBase)],
+      ['Recorrido: ' + Math.round(km) + ' km × ' + dinero(TARIFA.porKm) + ' (desde la base y de regreso)', dinero(p.kmCosto)],
+      ['Espera: ' + horasEspera + ' h (' + TARIFA.esperaIncluida + ' h incluidas)', dinero(p.extra)]
+    ];
+    if (p.aplicaMinimo) { filas.push(['Se aplica el precio mínimo del servicio', dinero(TARIFA.minimo)]); }
+    filas.push(['Valor', dinero(p.valor)], ['IVA ' + Math.round(TARIFA.iva * 100) + '%', dinero(p.iva)]);
+    filas.forEach(function (f) { var tr = document.createElement('tr'); celda(tr, f[0]); celda(tr, f[1], 'v'); tb.appendChild(tr); });
+    var trT = document.createElement('tr'); trT.className = 'total'; celda(trT, 'Total'); celda(trT, dinero(p.total), 'v'); tb.appendChild(trT);
+    r.appendChild(tb);
+
+    var ul = document.createElement('ul'); ul.className = 'incluye';
+    ['2 custodios armados y camioneta de escolta', 'Seguimiento GPS en vivo durante todo el viaje', 'Fotos del sello en cada punto e informe del viaje'].forEach(function (t) { var li = document.createElement('li'); li.textContent = t; ul.appendChild(li); });
+    r.appendChild(ul);
+    var nota = document.createElement('p'); nota.className = 'ayuda';
+    nota.textContent = 'Precio referencial sujeto a confirmar disponibilidad y fecha. No incluye peajes (si los hay) ni el transporte de la carga. Viajes de varios días o con más custodios: escríbanos.';
+    r.appendChild(nota);
+
+    if (WHATSAPP) {
+      var msg = 'Hola, quiero reservar una custodia.\n' +
+        'Ruta: ' + nombres.join(' → ') + '\n' +
+        'Km totales (con regreso a base): ' + Math.round(km) + '\n' +
+        'Espera prevista: ' + horasEspera + ' h\n' +
+        'Precio de la calculadora: ' + dinero(p.valor) + ' + IVA = ' + dinero(p.total) + '\n' +
+        'Fecha y hora del viaje: ';
+      var a = document.createElement('a');
+      a.className = 'boton fuerte'; a.target = '_blank'; a.rel = 'noopener noreferrer';
+      a.href = 'https://wa.me/' + encodeURIComponent(WHATSAPP) + '?text=' + encodeURIComponent(msg);
+      a.textContent = 'Reservar por WhatsApp';
+      r.appendChild(a);
+    }
+    r.scrollIntoView({ behavior: 'smooth' });
+  }
+
+  document.getElementById('form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    if (ocupado) { return; }
+    mostrarError('');
+    document.getElementById('resultado').style.display = 'none';
+    if (!origen.input.value.trim() || !destino.input.value.trim()) { mostrarError('Falta el origen o el destino.'); return; }
+    var horasEspera = parseInt(document.getElementById('espera').value, 10);
+    if (!isFinite(horasEspera) || horasEspera < 0 || horasEspera > 48) { mostrarError('Las horas de espera deben estar entre 0 y 48.'); return; }
+    var usados = puntos.filter(function (p) { return p.input.value.trim(); });
+    var btn = document.getElementById('calcular');
+    ocupado = true; btn.disabled = true; btn.textContent = 'Calculando la ruta...';
+
+    // Uno por uno (respeta el límite de búsquedas del servicio de mapas).
+    var coords = [];
+    usados.reduce(function (cadena, p) {
+      return cadena.then(function () { return ubicar(p).then(function (c) { coords.push(c); }); });
+    }, Promise.resolve())
+      .then(function () { return calcularRuta([BASE].concat(coords, [BASE])); })
+      .then(function (ruta) {
+        if (linea) { mapa.removeLayer(linea); }
+        linea = L.geoJSON(ruta.geo, { style: { weight: 5 } }).addTo(mapa);
+        mapa.fitBounds(linea.getBounds(), { padding: [20, 20] });
+        if (ruta.km > KM_MAXIMO_AUTOMATICO) {
+          var r = document.getElementById('resultado'); r.textContent = ''; r.style.display = 'block';
+          var t = document.createElement('p'); t.textContent = 'La ruta suma unos ' + Math.round(ruta.km) + ' km: es un viaje largo que cotizamos a medida. Escríbanos y le respondemos el mismo día.'; r.appendChild(t);
+          return;
+        }
+        coords.forEach(function (c, i) { if (!usados[i].marker) { usados[i].marker = L.marker([c.lat, c.lon]).addTo(mapa).bindTooltip(usados[i].etiqueta.textContent); } });
+        var nombres = coords.map(function (c) { return c.nombre; });
+        mostrarResultado(ruta.km, ruta.horas, horasEspera, precio(ruta.km, horasEspera), nombres);
+      })
+      .catch(function (e) {
+        var m = e && e.message;
+        mostrarError(e && e.propio ? m : 'No pudimos calcular la ruta en este momento. Intente de nuevo en un minuto o márquela en el mapa.');
+      })
+      .then(function () { ocupado = false; btn.disabled = false; btn.textContent = 'Calcular precio'; });
+  });
+})();
+</script>
+</body>
+</html>
